@@ -201,7 +201,8 @@ jobs:
   build-macos:
     name: 构建 macOS 客户端 (arm64)
     needs: prepare
-    runs-on: macos-15
+    # 使用 macos-latest 自动调度空闲的 Apple Silicon runner，避免指定单一版本排队超时
+    runs-on: macos-latest
     timeout-minutes: 120
     env:
       VERSION_NUM: ${{ needs.prepare.outputs.version }}
@@ -251,21 +252,24 @@ jobs:
           path: release-macos/*.pkg
           if-no-files-found: error
 
-  # 汇总双端产物并发布至 GitHub Release
+  # 汇总双端产物并发布至 GitHub Release（任一端构建成功即发布，不因单端排队失败阻塞另一端）
   publish-release:
     name: 发布至 GitHub Release
     needs: [prepare, build-android, build-macos]
+    if: ${{ !cancelled() && (needs.build-android.result == 'success' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - name: 下载 Android APK 产物
+        if: needs.build-android.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: xreal-android-apk
           path: release-assets
 
       - name: 下载 macOS 安装包产物
+        if: needs.build-macos.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: xreal-macos-pkg
