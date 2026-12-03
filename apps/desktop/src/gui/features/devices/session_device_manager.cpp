@@ -164,7 +164,9 @@ int SessionDeviceManager::InitializeScreenCapturer() {
   if (!owner_.EnsureMacScreenRecordingPermission()) {
     return -1;
   }
-  headless_display_.Update(owner_.config_center_->IsAutoVirtualDisplay(), false);
+  // 同步更新无头虚拟屏与 XREAL 超宽虚拟屏状态
+  headless_display_.Update(owner_.config_center_->IsAutoVirtualDisplay(),
+                           owner_.config_center_->IsUltrawideVirtualDisplay(), false);
 #endif
 
   if (!screen_capturer_) {
@@ -761,7 +763,9 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
   // the connection lock across Stop(): the last frame callback also takes it.
 #ifdef __APPLE__
   if (screen_capturer_) {
+    // 在设备轮询中持续维护无头虚拟屏与超宽虚拟屏生命周期及刷新率
     headless_display_.Update(owner_.config_center_->IsAutoVirtualDisplay(),
+                             owner_.config_center_->IsUltrawideVirtualDisplay(),
                              capture_needed || owner_.screen_capturer_is_started_, capture_rate);
   }
 #endif

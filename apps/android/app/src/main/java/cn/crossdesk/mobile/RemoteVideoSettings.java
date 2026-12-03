@@ -50,14 +50,14 @@ final class RemoteVideoSettings {
         this(preference, displayLongEdge, UNSET_QUALITY, 30);
     }
     RemoteVideoSettings(int preference, int displayLongEdge, int quality, int frameRate) {
-        // Start within common mobile decoder limits. Hardware availability and
-        // maximum resolution vary, and AV1 may still need software fallback.
-        // Small screens need no more than 720p; larger screens start at 1080p.
-        recommendedQuality = displayLongEdge > 0 && displayLongEdge <= 1280 ? 0 : 1;
+        // 根据当前显示设备长边自动推荐画质：
+        // <=1280 推荐低画质(720p)；>2560（如 XREAL One Pro 3840x1080 超宽外接屏）推荐高画质(4K 像素预算)；其余推荐中画质(1080p)
+        recommendedQuality = displayLongEdge > 2560 ? 2 : (displayLongEdge > 0 && displayLongEdge <= 1280 ? 0 : 1);
+        int defaultRate = displayLongEdge > 2560 ? 60 : 30;
         int policy = preference >= 0 && preference <= 2 ? preference : 1;
-        applied = new Values(recommendedQuality, 30, policy);
+        applied = new Values(recommendedQuality, defaultRate, policy);
         initial = new Values(quality >= 0 && quality <= 2 ? quality : recommendedQuality,
-                frameRate == 60 ? 60 : 30, policy);
+                frameRate == 60 ? 60 : defaultRate, policy);
         selection = initial;
     }
     void setSupported(boolean value){setSupported(value,false);}

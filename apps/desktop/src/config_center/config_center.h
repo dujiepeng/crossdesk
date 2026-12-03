@@ -81,6 +81,10 @@ class ConfigCenter {
 #ifdef __APPLE__
   int SetAutoVirtualDisplay(bool enabled);
   bool IsAutoVirtualDisplay() const { return auto_virtual_display_.load(); }
+  // 设置是否启用 XREAL 32:9 超宽虚拟屏（3840x1080）
+  int SetUltrawideVirtualDisplay(bool enabled);
+  // 查询当前是否启用 XREAL 32:9 超宽虚拟屏
+  bool IsUltrawideVirtualDisplay() const { return ultrawide_virtual_display_.load(); }
 #endif
   int SetLockOnDisconnect(bool enabled);
   int SetTrustedDevicesOnly(bool enabled);
@@ -178,6 +182,8 @@ class ConfigCenter {
   std::atomic<bool> privacy_black_screen_{false};
 #ifdef __APPLE__
   std::atomic<bool> auto_virtual_display_{true};
+  // 是否启用独立 32:9 超宽虚拟屏（默认关闭，不影响原有行为）
+  std::atomic<bool> ultrawide_virtual_display_{false};
 #endif
   std::atomic<bool> lock_on_disconnect_{false};
   std::atomic<bool> trusted_devices_only_{false};

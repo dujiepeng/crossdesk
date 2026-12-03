@@ -1,0 +1,305 @@
+# XREAL 三连屏定制版自动构建与 GitHub Release 发布工作流
+# 无需外部私有 Secrets，自动打包 Android APK 与 macOS Apple Silicon (.pkg) 并上传至 GitHub Release
+name: Release XREAL (Android APK & macOS)
+
+on:
+  push:
+    branches:
+      - dev
+    tags:
+      - "xreal-v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "自定义发布标签（留空则默认使用 xreal-dev）"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-xreal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 解析本次构建的版本号与 Release 标签
+  prepare:
+    name: 准备构建版本信息
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: 生成版本与发布标签
+        id: meta
+        shell: python
+        env:
+          INPUT_TAG: ${{ inputs.release_tag || '' }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import re
+
+          # 优先从 apps/android/gradle.properties 读取客户端统一版本号，兼容旧版 build.gradle
+          base_version = "1.7.9"
+          props_path = Path("apps/android/gradle.properties")
+          if props_path.exists():
+              m = re.search(r"CROSSDESK_VERSION_NAME\s*=\s*([^\s]+)", props_path.read_text(encoding="utf-8"))
+              if m:
+                  base_version = m.group(1).strip()
+          else:
+              gradle_text = Path("apps/android/app/build.gradle").read_text(encoding="utf-8")
+              match = re.search(r"versionName\s+'([^']+)'", gradle_text)
+              if match:
+                  base_version = match.group(1).strip()
+
+          input_tag = os.environ.get("INPUT_TAG", "").strip()
+          ref_type = os.environ.get("REF_TYPE", "")
+          ref_name = os.environ.get("REF_NAME", "")
+
+          if ref_type == "tag":
+              release_tag = ref_name
+              is_prerelease = "false"
+          elif input_tag:
+              release_tag = input_tag
+              is_prerelease = "false"
+          else:
+              release_tag = "xreal-dev"
+              is_prerelease = "true"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version=v{base_version}\n")
+              out.write(f"release_tag={release_tag}\n")
+              out.write(f"is_prerelease={is_prerelease}\n")
+
+  # 构建 Android arm64 可直接安装的 APK
+  build-android:
+    name: 构建 Android APK (arm64)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      XMAKE_MIN_VERSION: "3.1.1"
+    steps:
+      - name: 检出源码与子模块
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: 配置 Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 配置 Python 3.13
+        id: python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: 安装本地原生编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config autoconf automake libtool nasm
+          if ! python3 -c 'import setuptools, wheel' >/dev/null 2>&1; then
+            python3 -m pip install setuptools wheel
+          fi
+
+      - name: 配置隔离 Android SDK 目录
+        run: |
+          echo "ANDROID_HOME=${RUNNER_TEMP}/crossdesk-android-sdk" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${RUNNER_TEMP}/crossdesk-android-sdk" >> "${GITHUB_ENV}"
+
+      - name: 恢复 Android SDK 缓存
+        id: android-sdk-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.ANDROID_HOME }}
+          key: ${{ runner.os }}-${{ runner.arch }}-ubuntu24.04-android-sdk-v1-cli12266719-api36-build36.0.0-ndk28.2.13676358
+
+      - name: 安装 Android SDK 与 NDK
+        if: steps.android-sdk-cache.outputs.cache-hit != 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: "12266719"
+          log-accepted-android-sdk-licenses: false
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358"
+
+      - name: 保存 Android SDK 缓存
+        if: steps.android-sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.ANDROID_HOME }}
+          key: ${{ steps.android-sdk-cache.outputs.cache-primary-key }}
+
+      - name: 安装 Xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: ${{ env.XMAKE_MIN_VERSION }}
+          actions-cache-folder: .xmake-toolchain-cache
+          actions-cache-key: ${{ runner.os }}-${{ runner.arch }}-ubuntu24.04-android-xmake${{ env.XMAKE_MIN_VERSION }}
+
+      - name: 恢复原生三方包缓存
+        id: native-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: apps/android/.native/packages
+          key: ${{ runner.os }}-${{ runner.arch }}-xreal-android-native-v1-${{ hashFiles('apps/android/native/xmake.lua', 'deps/submodules/minirtc/xmake.lua') }}
+
+      - name: 预配置 Android 原生依赖
+        run: python3 -B apps/android/scripts/build_native.py --configure-only
+
+      - name: 保存原生三方包缓存
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: apps/android/.native/packages
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+
+      - name: 配置 Gradle 缓存
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: 编译 Android APK（可直接安装的签名 Debug APK）
+        working-directory: apps/android
+        run: |
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug
+
+      - name: 整理 Android 发布产物
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p release-android
+          cp apps/android/app/build/outputs/apk/debug/app-debug.apk \
+            "release-android/crossdesk-xreal-android-arm64-${VERSION}.apk"
+          ls -lh release-android/
+
+      - name: 上传 Android APK 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: xreal-android-apk
+          path: release-android/*.apk
+          if-no-files-found: error
+
+  # 构建 macOS Apple Silicon (arm64) 客户端安装包 (.pkg)
+  build-macos:
+    name: 构建 macOS 客户端 (arm64)
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      VERSION_NUM: ${{ needs.prepare.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      XMAKE_MIN_VERSION: "3.1.1"
+    steps:
+      - name: 检出源码与子模块
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: 恢复 Xmake 依赖缓存
+        uses: actions/cache@v5
+        with:
+          path: ~/.xmake/packages
+          key: macos-15-arm64-xmake-deps-${{ hashFiles('xmake.lua', 'apps/desktop/xmake/**', 'deps/submodules/minirtc/xmake.lua') }}
+          restore-keys: |
+            macos-15-arm64-xmake-deps-
+
+      - name: 安装 Xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: ${{ env.XMAKE_MIN_VERSION }}
+
+      - name: 更新 Xmake 仓库索引
+        run: xmake repo -u
+
+      - name: 编译 CrossDesk macOS 桌面端
+        run: |
+          xmake f --target_minver=${MACOSX_DEPLOYMENT_TARGET} --CROSSDESK_VERSION=${VERSION_NUM} --USE_CUDA=false -vyD
+          xmake b -vy crossdesk
+
+      - name: 打包 macOS 安装包 (.pkg)
+        run: |
+          chmod +x ./apps/desktop/scripts/macos/pkg_arm64.sh
+          ./apps/desktop/scripts/macos/pkg_arm64.sh "${VERSION_NUM}"
+          mkdir -p release-macos
+          cp "crossdesk-macos-arm64-${VERSION_NUM}.pkg" \
+            "release-macos/crossdesk-xreal-macos-arm64-${VERSION_NUM}.pkg"
+          ls -lh release-macos/
+
+      - name: 上传 macOS 安装包构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: xreal-macos-pkg
+          path: release-macos/*.pkg
+          if-no-files-found: error
+
+  # 汇总双端产物并发布至 GitHub Release
+  publish-release:
+    name: 发布至 GitHub Release
+    needs: [prepare, build-android, build-macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: 下载 Android APK 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: xreal-android-apk
+          path: release-assets
+
+      - name: 下载 macOS 安装包产物
+        uses: actions/download-artifact@v4
+        with:
+          name: xreal-macos-pkg
+          path: release-assets
+
+      - name: 生成中文 Release 说明
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          cat > "${RUNNER_TEMP}/release-notes.md" << EOF
+          ## CrossDesk XREAL 三连屏定制版 (${VERSION})
+
+          本版本面向 **macOS 被控端 + Android 手机 + XREAL One Pro（32:9 超宽模式）** 优化：
+
+          ### 包含文件
+          - **Android 控制端**：\`crossdesk-xreal-android-arm64-${VERSION}.apk\`（可直接安装到 Android 手机，支持 USB-C 外接 XREAL 眼镜全屏直出、手机暗屏触控板模式与自动高画质适配）
+          - **macOS 被控端（Apple Silicon）**：\`crossdesk-xreal-macos-arm64-${VERSION}.pkg\`（内置“XREAL 超宽虚拟屏 (3840×1080)”独立开关，有物理显示器时也可按需开启）
+
+          ### 使用说明
+          1. 在 Mac 上安装 \`.pkg\`，打开 CrossDesk → **设置** → 开启 **XREAL 超宽虚拟屏 (3840×1080)**；
+          2. 在 Android 手机上安装 \`.apk\`，通过 USB-C 连接 XREAL One Pro 并将眼镜切换至 **32:9 超宽模式**；
+          3. 连接 Mac 后在显示器列表中选择 **CrossDesk Ultrawide Display**，即可在眼镜中体验无黑边 32:9 三连屏横铺办公。
+
+          构建提交：\`${GITHUB_SHA}\`（标签：\`${RELEASE_TAG}\`）
+          EOF
+
+      - name: 发布文件到 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          name: CrossDesk XREAL ${{ needs.prepare.outputs.version }} (${{ needs.prepare.outputs.release_tag }})
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          draft: false
+          files: release-assets/*
+          fail_on_unmatched_files: true
+          body_path: ${{ runner.temp }}/release-notes.md

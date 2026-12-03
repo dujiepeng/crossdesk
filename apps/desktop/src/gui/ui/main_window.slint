@@ -926,6 +926,8 @@ export component MainWindow inherits Window {
     in-out property <bool> privacy-local-unlock-allowed: true;
     in property <bool> auto-virtual-display-available: false;
     in-out property <bool> auto-virtual-display: true;
+    // 是否启用面向 XREAL 眼镜的 32:9 超宽虚拟屏（3840x1080）
+    in-out property <bool> ultrawide-virtual-display: false;
     in property <bool> swap-macos-ctrl-cmd-available: false;
     in-out property <bool> swap-macos-ctrl-cmd: false;
     private property <bool> saved-swap-macos-ctrl-cmd: false;
@@ -3408,7 +3410,8 @@ export component MainWindow inherits Window {
                         }
                         SettingsGroup {
                             title: GalleryStrings.texts[115];
-                            rows: 3 + (root.auto-virtual-display-available ? 1 : 0);
+                            // macOS 下显示无头虚拟屏与超宽虚拟屏两项开关
+                            rows: 3 + (root.auto-virtual-display-available ? 2 : 0);
                             SettingsRow {
                                 label: UiStrings.codec; enabled: !root.settings-session-active;
                                 label-reserve: codec-select.width + 28px;
@@ -3434,8 +3437,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                             if root.auto-virtual-display-available: SettingsToggleRow {
-                                label: UiStrings.auto-virtual-display; divider: false;
+                                label: UiStrings.auto-virtual-display; divider: true;
                                 checked <=> root.auto-virtual-display;
+                            }
+                            // XREAL 32:9 超宽虚拟屏独立开关（有物理显示器时也可按需开启）
+                            if root.auto-virtual-display-available: SettingsToggleRow {
+                                label: "XREAL 超宽虚拟屏 (3840×1080)"; divider: false;
+                                checked <=> root.ultrawide-virtual-display;
                             }
                         }
                         if root.swap-macos-ctrl-cmd-available: SettingsGroup {

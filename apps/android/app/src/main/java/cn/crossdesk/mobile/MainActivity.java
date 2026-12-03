@@ -91,6 +91,8 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     private int videoWidth,videoHeight;
     private final RemotePictureInPicture pictureInPicture=new RemotePictureInPicture();
     private RemoteVideoView video;
+    // XREAL 外接眼镜显示管理器，负责 32:9 全屏投屏输出与热插拔监听
+    private XrealExternalDisplay xrealDisplay;
     private RemoteOrientation remoteOrientation;
     private SessionControls controls;
     private Dialog passwordDialog, progressDialog, privacyDialog;
@@ -138,6 +140,8 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         getSystemService(InputManager.class).registerInputDeviceListener(inputDevices, null);
         getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(signalingNetwork);
         ui=new MobileUi(this);history=new RecentConnections(this);remoteOrientation=new RemoteOrientation(this);
+        // 初始化 XREAL 外接眼镜显示监听器
+        xrealDisplay=new XrealExternalDisplay(this,this::onXrealDisplayChanged);
         pageHost=new PageHost(this);setContentView(pageHost);
         preferences=getSharedPreferences("settings",MODE_PRIVATE);host=preferences.getString("host","api.crossdesk.cn");port=preferences.getInt("port",9099);
         recentPresence.sender=ids->{if(signaling!=null&&!signaling.isClosed())signaling.presenceRequest(ids);};
@@ -589,6 +593,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             public void disconnect(){confirmDisconnect();}public void display(){selectDisplay();}public void clipboard(){MainActivity.this.clipboard();}
             public void sendFile(){chooseFile();}public void saveFile(){saveReceivedFile();}public void secureAttention(){MainActivity.this.secureAttention();}
             public void togglePrivacy(){if(ready&&session!=null)session.togglePrivacy();}
+            public void toggleXrealDisplay(){MainActivity.this.toggleXrealDisplay();}
             public void key(int code){tapKey(code);}
             public boolean textEdit(int count,String value){return sendTextEdit(count,value);}
             public void chord(int code,int[] modifiers){if(ready&&session!=null)session.chord(code,modifiers);}public void shortcut(int code){MainActivity.this.shortcut(code);}public void text(String value){sendText(value);}
@@ -607,7 +612,13 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             public void retryVideoSettings() {
                 if (videoSettings.failed) updateVideoSettings(videoSettings.lastRequested, videoSettings.lastSaveFields);
             }
-        });controls.setHostPlatform(hostPlatform);controls.setRelative(preferences.getBoolean("relativeMouse",true));controls.setMuted(muted);controls.videoSettings(videoSettings);controls.displayResolutions(displayResolutions,selectedDisplay);root.addView(controls,new LinearLayout.LayoutParams(-1,-1));getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });controls.setHostPlatform(hostPlatform);controls.setRelative(preferences.getBoolean("relativeMouse",true));controls.setMuted(muted);controls.videoSettings(videoSettings);controls.displayResolutions(displayResolutions,selectedDisplay);
+        // 同步 XREAL 外接眼镜状态并在已插入眼镜时自动启用外接全屏投屏
+        if(xrealDisplay!=null){
+            controls.setXrealDisplayState(xrealDisplay.hasExternalDisplay(),xrealDisplay.isActive());
+            if(xrealDisplay.hasExternalDisplay())enableXrealDisplay(true);
+        }
+        root.addView(controls,new LinearLayout.LayoutParams(-1,-1));getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         controls.attachGamePad(session,video);
         video.videoBottomChanged = controls::videoBottomChanged;
         controls.attachMouseBar(safeArea,safeArea.indexOfChild(root),new VirtualMouseBar(ui,video.mouseInput));
@@ -627,6 +638,8 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         boolean closeWindow=isInPictureInPictureMode();
         pictureInPicture.disconnect();updatePictureInPicture();
         if(controls!=null)controls.cancelMouseInput();if(video!=null)video.releaseMouse();
+        // 会话结束时关闭 XREAL 外接眼镜窗口并恢复手机显示状态
+        if(xrealDisplay!=null)xrealDisplay.detach();
         mainHandler.removeCallbacks(documentTimeout);documentSession=null;documentToSave=null;receivedFile=null;remoteServiceAvailable=false;
         resetRemoteVersionCheck();
         resetVideoSettings();
@@ -1032,7 +1045,48 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     }
     private RemoteVideoSettings loadVideoDefaults() {
         android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
-        return new RemoteVideoSettings(preferences, Math.max(metrics.widthPixels, metrics.heightPixels));
+        int phoneLongEdge = Math.max(metrics.widthPixels, metrics.heightPixels);
+        // 若已接入 XREAL 超宽外接屏，优先按外接屏长边选择默认画质（自动升级到高画质与 60fps）
+        int externalLongEdge = xrealDisplay != null ? xrealDisplay.externalLongEdge() : 0;
+        return new RemoteVideoSettings(preferences, Math.max(phoneLongEdge, externalLongEdge));
+    }
+    /** 响应 XREAL 外接眼镜插拔及投屏状态变更 */
+    private void onXrealDisplayChanged(boolean available, boolean active) {
+        if (video != null) video.setExternalOutput(active);
+        if (controls != null) controls.setXrealDisplayState(available, active);
+        // 眼镜刚接入且当前处于超宽模式时，若会话已就绪则自动请求高画质以保证 3840x1080 清晰度
+        if (active && ready && videoSettings.supported && xrealDisplay != null
+                && xrealDisplay.isUltrawideExternalDisplay() && videoSettings.selection.quality < 2) {
+            updateVideoSettings(new RemoteVideoSettings.Values(2, Math.max(60, videoSettings.selection.frameRate), 1), 0);
+        }
+    }
+    /** 手动开关 XREAL 外接眼镜投屏模式 */
+    private void toggleXrealDisplay() {
+        if (xrealDisplay == null) return;
+        if (xrealDisplay.isActive()) {
+            enableXrealDisplay(false);
+            toast("已切回手机屏幕显示");
+        } else if (!xrealDisplay.hasExternalDisplay()) {
+            toast("未检测到 XREAL 外接显示器，请先通过 USB-C 连接眼镜");
+        } else if (enableXrealDisplay(true)) {
+            toast("已投屏到 XREAL 眼镜，手机进入触控板模式");
+        }
+    }
+    /** 启用或关闭 XREAL 外接眼镜投屏输出 */
+    private boolean enableXrealDisplay(boolean enable) {
+        if (xrealDisplay == null) return false;
+        if (!enable) {
+            xrealDisplay.detach();
+            if (video != null) video.setExternalOutput(false);
+            if (controls != null) controls.setXrealDisplayState(xrealDisplay.hasExternalDisplay(), false);
+            return true;
+        }
+        if (session == null || !xrealDisplay.hasExternalDisplay()) return false;
+        if (video != null) video.setExternalOutput(true);
+        boolean ok = xrealDisplay.attach(this, session, videoWidth, videoHeight, videoSettings.applied.frameRate);
+        if (!ok && video != null) video.setExternalOutput(false);
+        if (controls != null) controls.setXrealDisplayState(xrealDisplay.hasExternalDisplay(), ok);
+        return ok;
     }
     private void resetVideoSettings(){
         cancelDisplayResolutionTimeout();displayResolutions=new RemoteDisplayResolutions();
@@ -1100,7 +1154,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         privacyUnlockDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(
             session.privacyScreen.canLock(android.os.SystemClock.elapsedRealtime()));
     }
-    @Override public void videoSize(int width,int height){videoWidth=width;videoHeight=height;if(video!=null)video.videoSize(width,height);if(controls!=null)controls.videoSize(width,height);pictureInPicture.videoSize(width,height);updatePictureInPicture();}
+    @Override public void videoSize(int width,int height){videoWidth=width;videoHeight=height;if(video!=null)video.videoSize(width,height);if(xrealDisplay!=null)xrealDisplay.updateVideoSize(width,height);if(controls!=null)controls.videoSize(width,height);pictureInPicture.videoSize(width,height);updatePictureInPicture();}
     @Override public void clipboard(String value){remoteClipboard=value;}
     @Override public void statistics(RemoteNetworkStatistics.Snapshot value){if(controls!=null)controls.statistics(value);if(value.fps>0)capturePreviewIfNeeded();}
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -1298,5 +1352,6 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             if(!retained)backgroundSession.finish("");
         }
         if(!retained){if(session!=null)session.close();stopSignaling();}else{mainHandler.removeCallbacks(presenceTick);session=signaling=null;}
+        if(xrealDisplay!=null)xrealDisplay.destroy();
         remoteOrientation.end();super.onDestroy();}
 }

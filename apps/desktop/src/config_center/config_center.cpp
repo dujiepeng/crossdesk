@@ -248,6 +248,9 @@ int ConfigCenter::Load(LoadMode mode) {
       ini_->GetBoolValue(section_, "privacy_local_unlock_allowed", true));
 #ifdef __APPLE__
   auto_virtual_display_.store(ini_->GetBoolValue(section_, "auto_virtual_display", true));
+  // 读取超宽虚拟屏持久化配置（默认关闭）
+  ultrawide_virtual_display_.store(
+      ini_->GetBoolValue(section_, "ultrawide_virtual_display", false));
 #endif
   privacy_black_screen_.store(ini_->GetBoolValue(section_, "privacy_black_screen", false));
   lock_on_disconnect_.store(
@@ -391,6 +394,8 @@ int ConfigCenter::Save() {
                     privacy_local_unlock_allowed_.load());
 #ifdef __APPLE__
   ini_->SetBoolValue(section_, "auto_virtual_display", auto_virtual_display_.load());
+  // 写入超宽虚拟屏配置到配置文件
+  ini_->SetBoolValue(section_, "ultrawide_virtual_display", ultrawide_virtual_display_.load());
 #endif
   ini_->SetBoolValue(section_, "privacy_black_screen", privacy_black_screen_.load());
   ini_->SetBoolValue(section_, "lock_on_disconnect", lock_on_disconnect_.load());
@@ -744,6 +749,14 @@ int ConfigCenter::SetAutoVirtualDisplay(bool enabled) {
   if (auto_virtual_display_.load() == enabled) return 0;
   if (StoreValues({{"auto_virtual_display", enabled ? "true" : "false"}}) != 0) return -1;
   auto_virtual_display_.store(enabled);
+  return 0;
+}
+
+// 更新并持久化 XREAL 32:9 超宽虚拟屏开关状态
+int ConfigCenter::SetUltrawideVirtualDisplay(bool enabled) {
+  if (ultrawide_virtual_display_.load() == enabled) return 0;
+  if (StoreValues({{"ultrawide_virtual_display", enabled ? "true" : "false"}}) != 0) return -1;
+  ultrawide_virtual_display_.store(enabled);
   return 0;
 }
 #endif

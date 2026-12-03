@@ -1852,6 +1852,8 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
 #ifdef __APPLE__
   main->set_auto_virtual_display_available(true);
   main->set_auto_virtual_display(config_center_->IsAutoVirtualDisplay());
+  // 同步超宽虚拟屏开关状态到设置界面
+  main->set_ultrawide_virtual_display(config_center_->IsUltrawideVirtualDisplay());
 #endif
   main->set_swap_macos_ctrl_cmd_available(MacosModifierSwap::kSupported);
   main->set_swap_macos_ctrl_cmd(config_center_->IsSwapMacosCtrlCmd());
@@ -5497,6 +5499,13 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
   }
 #ifdef __APPLE__
   if (config_center_->SetAutoVirtualDisplay(main->get_auto_virtual_display()) != 0) {
+    if (wall_changed) previous_wall.Save(shared_wall_path);
+    main->set_settings_save_error(UiText(
+        localization::Literal("保存失败，请重试", localization_language_index_)));
+    return false;
+  }
+  // 保存 XREAL 超宽虚拟屏开关设置
+  if (config_center_->SetUltrawideVirtualDisplay(main->get_ultrawide_virtual_display()) != 0) {
     if (wall_changed) previous_wall.Save(shared_wall_path);
     main->set_settings_save_error(UiText(
         localization::Literal("保存失败，请重试", localization_language_index_)));

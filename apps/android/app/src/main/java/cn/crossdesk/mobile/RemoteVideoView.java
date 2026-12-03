@@ -54,6 +54,8 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     private int buttonsMissingFromState;
     private float wheelX, wheelY;
     private boolean gameMode, nativeTouch;
+    // 标记视频是否已输出至外接 XREAL 眼镜屏幕（此时手机端切换为纯黑省电触控板模式）
+    private boolean externalOutput;
     private final java.util.Set<Integer> contacts = new java.util.HashSet<>();
 
     void positionMouseBar(VirtualMouseBar bar, float maxX, float maxY) {
@@ -121,8 +123,26 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         if (size > 0) session.touch(size == frame.length ? frame : java.util.Arrays.copyOf(frame, size));
     }
     void refreshCursorVisibility() {
-        boolean hide = pictureInPicture || (gameMode && session.supportsRelativeMouse());
+        // 外接眼镜投屏时保持 cursor 层可见以继续接收手机端触控板手势，仅在 onDraw 中切换为暗屏提示
+        boolean hide = pictureInPicture || (!externalOutput && gameMode && session.supportsRelativeMouse());
         cursor.setVisibility(hide ? GONE : VISIBLE);
+    }
+    /** 切换手机屏与外接 XREAL 眼镜屏输出状态 */
+    void setExternalOutput(boolean active) {
+        if (externalOutput == active) return;
+        releaseMouse();
+        externalOutput = active;
+        // 投屏到眼镜时隐藏手机上的视频 SurfaceView 以省电，并将手机全屏作为纯黑触控板
+        video.setVisibility(active ? INVISIBLE : VISIBLE);
+        if (!active) {
+            Surface surface = video.getHolder().getSurface();
+            if (surface != null && surface.isValid()) {
+                if (preferredFrameRate != 0) applySurfaceFrameRate(surface);
+                session.surface(surface);
+            }
+        }
+        refreshCursorVisibility();
+        cursor.invalidate();
     }
     void setGameMode(boolean active) {
         releaseMouse();
@@ -281,7 +301,8 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         mouseInput.move(nextX, nextY);
     }
     private boolean usesRelativeMotion(MotionEvent event) {
-        return relative && !isMouse(event);
+        // 外接眼镜投屏时，手机端强制以相对触控板模式操控远端鼠标
+        return (relative || externalOutput) && !isMouse(event);
     }
     private boolean point(MotionEvent e) {
         if (gameMode) return false;
@@ -509,10 +530,15 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     @Override public void surfaceCreated(SurfaceHolder holder) {
         Surface surface = holder.getSurface();
         if (preferredFrameRate != 0) applySurfaceFrameRate(surface);
-        session.surface(surface);
+        // 仅在未输出到外接眼镜屏幕时绑定手机端 Surface
+        if (!externalOutput) session.surface(surface);
     }
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) { }
-    @Override public void surfaceDestroyed(SurfaceHolder holder) { releaseMouse(); session.surface(null); }
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        releaseMouse();
+        // 外接眼镜输出时保留外接屏解码 Surface，不因手机切后台或隐藏而清零
+        if (!externalOutput) session.surface(null);
+    }
     @Override protected void onDetachedFromWindow() { releaseMouse(); super.onDetachedFromWindow(); }
     private final class Cursor extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -535,6 +561,16 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         @Override public boolean onTouchEvent(MotionEvent event) { return touch(event); }
         @Override public boolean performClick() { super.performClick(); aimMouseBar(); click(1, 2); return true; }
         @Override protected void onDraw(Canvas canvas) {
+            // 外接 XREAL 眼镜输出时，手机屏幕显示纯黑省电触控板提示，不重复绘制视频光标
+            if (externalOutput) {
+                float density = getResources().getDisplayMetrics().density;
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xFF4A4D52);
+                paint.setTextSize(14 * density);
+                paint.setTextAlign(Paint.Align.CENTER);
+                canvas.drawText("XREAL 眼镜投屏中 · 滑动操控光标", getWidth() / 2f, getHeight() / 2f, paint);
+                return;
+            }
             if (virtualMouse != null && !Float.isNaN(virtualX)) {
                 virtualMouse.drawPointer(canvas, viewport.left() + virtualX * viewport.width(),
                     viewport.top() + virtualY * viewport.height());
